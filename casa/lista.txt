@@ -1,6 +1,5 @@
 # cifrado numero  (FNV-1a 64 de 'sal:codigo'; los códigos no se guardan aquí)
 6418d188cd6896d4 0
 f1b4607d152e9e79 1
-73c22ca895ba5e11 2
 cf7f32a1505c6a09 5
 c0579817bcd00ff3 7
