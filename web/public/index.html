@@ -42,9 +42,28 @@
       <ol class="apagado" style="margin:.6em 0 0; padding-left: 1.2em">
         <li>Elige una foto para cada cuadro que quieras cambiar (puedes arrastrarla encima). Ajusta qué parte se ve.</li>
         <li><b style="color:var(--texto)">Cada cuadro tiene su forma</b> (vertical, horizontal o cuadrada): la ves en cada tarjeta con un ejemplo de tamaño. Si tu foto tiene otra forma, la parte que no cabe se recorta; manda fotos con esa forma para que se vean completas.</li>
+        <li>Si quieres, cambia el <b style="color:var(--texto)">cartel de la barra</b>: tu texto y tus colores en la pantalla LED.</li>
         <li>Toca <b style="color:var(--texto)">Enviar para aprobación</b>. Los cuadros que no toques se quedan como están.</li>
         <li>Cuando el dueño del mapa lo apruebe, tus fotos salen en la <b style="color:var(--texto)">próxima instancia</b> que abras con tu código (unos minutos después).</li>
       </ol>
+    </div>
+
+    <div class="panel" id="pCartel">
+      <div class="fila" style="justify-content:space-between">
+        <h2 style="margin:0">Cartel de la barra</h2>
+        <span id="cartelEtiqueta"></span>
+      </div>
+      <p class="apagado chico" style="margin:.4em 0 10px">La pantalla LED que rodea la barra, arriba. En tus instancias pasa tu texto con tus colores; entre letrero y letrero hace efectos de música con tu color de fondo.</p>
+      <div class="cartel-vista"><canvas id="cartelVista" width="1120"></canvas></div>
+      <div class="cartel-campos">
+        <label class="crece">Texto <span class="apagado chico" id="cartelCuenta"></span>
+          <input id="cartelTexto" type="text" maxlength="28" autocomplete="off" placeholder="Vacío: el nombre del club">
+        </label>
+        <label>Letras <input id="cartelLetra" type="color"></label>
+        <label>Fondo <input id="cartelFondo" type="color"></label>
+        <button id="cartelDeshacer" type="button" class="oculto">Deshacer</button>
+      </div>
+      <div id="cartelNota" class="chico apagado" style="margin-top:8px"></div>
     </div>
 
     <div class="panel">

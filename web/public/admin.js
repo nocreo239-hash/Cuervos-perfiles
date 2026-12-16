@@ -101,20 +101,53 @@ async function tarjetaEnvio(e) {
   const cambiados = lay.espacios.filter(s => e.espacios.includes(s.id));
   const iguales = lay.espacios.filter(s => !e.espacios.includes(s.id));
   const no = new Set();   // cuadros que el dueño rechaza
+  let cartelNo = false;   // el dueño rechaza el cartel de la barra
 
   const motivo = el("textarea", { rows: 2, placeholder: "Motivo (lo verá el cliente)", class: "oculto", style: "margin-top:10px" });
   const resumenTxt = el("div", { class: "chico apagado", style: "margin-top:10px" });
   const publicar = el("button", { class: "primario", type: "button" });
   const rechazarTodo = el("button", { type: "button" }, "Rechazar todo");
+  const total = cambiados.length + (e.cartel ? 1 : 0);
+  const nNo = () => no.size + (cartelNo ? 1 : 0);
 
   function actualizar() {
-    const si = cambiados.length - no.size;
-    publicar.textContent = no.size === 0 ? "Aprobar y publicar todo" : si === 0 ? "Rechazar todo" : `Publicar las aprobadas (${si})`;
+    const si = total - nNo();
+    publicar.textContent = nNo() === 0 ? "Aprobar y publicar todo" : si === 0 ? "Rechazar todo" : `Publicar lo aprobado (${si})`;
     publicar.classList.toggle("primario", si > 0);
-    motivo.classList.toggle("oculto", no.size === 0 && !motivo.dataset.abierto);
-    resumenTxt.textContent = no.size === 0 ? "" :
-      `Se ${si === 1 ? "publica el cuadro" : "publican los cuadros"} ${cambiados.filter(s => !no.has(s.id)).map(s => s.id).join(", ") || "—"}. ` +
-      `${no.size === 1 ? "El cuadro" : "Los cuadros"} ${[...no].join(", ")} ${no.size === 1 ? "se queda" : "se quedan"} como ${per && per.publicado ? "estaba" + (no.size === 1 ? "" : "n") : "logo del club"}.`;
+    motivo.classList.toggle("oculto", nNo() === 0 && !motivo.dataset.abierto);
+    const fotosSi = cambiados.length - no.size;
+    resumenTxt.textContent = nNo() === 0 ? "" :
+      (cambiados.length ? `Se ${fotosSi === 1 ? "publica el cuadro" : "publican los cuadros"} ${cambiados.filter(s => !no.has(s.id)).map(s => s.id).join(", ") || "—"}. ` : "") +
+      (no.size ? `${no.size === 1 ? "El cuadro" : "Los cuadros"} ${[...no].join(", ")} ${no.size === 1 ? "se queda" : "se quedan"} como ${per && per.publicado ? "estaba" + (no.size === 1 ? "" : "n") : "logo del club"}. ` : "") +
+      (e.cartel ? (cartelNo ? "El cartel se queda como estaba." : "El cartel se publica.") : "");
+  }
+
+  // el cartel de la barra: la franja nueva tal como la mandó, sus colores y cómo se ve en los LED
+  async function bloqueCartel() {
+    if (!e.cartel || !lay.cartel) return null;
+    const c = e.cartel, antes = per && per.cartel ? JSON.parse(per.cartel) : null;
+    const img = await Comun.imagen(nuevas[lay.cartel.hoja]);
+    const franja = document.createElement("canvas"); franja.width = lay.cartel.w; franja.height = lay.cartel.h;
+    if (img) franja.getContext("2d").drawImage(img, lay.cartel.x, lay.cartel.y, lay.cartel.w, lay.cartel.h, 0, 0, lay.cartel.w, lay.cartel.h);
+    franja.className = "cartel-hoja";
+    const logo = c.texto ? null : await Comun.imagen(`/${e.mundo}/logo_pantalla.png`);
+    const led = el("canvas", { width: 1120 });
+    Comun.vistaLed(led, c.texto ? franja : logo, "#" + c.letra, "#" + c.fondo);
+    const muestra = (hex, t) => el("span", { class: "fila", style: "gap:6px" }, el("span", { style: `display:inline-block;width:18px;height:18px;border-radius:4px;background:#${hex};border:1px solid #0006` }), t);
+    const caja = el("div", { class: "celda cambio" });
+    const si = el("button", { type: "button", class: "chico activa-si" }, "Aprobar");
+    const nob = el("button", { type: "button", class: "chico" }, "Rechazar");
+    const marcar = r => { cartelNo = r; caja.classList.toggle("rechazada", r); si.classList.toggle("activa-si", !r); nob.classList.toggle("activa-no", r); actualizar(); };
+    si.onclick = () => marcar(false); nob.onclick = () => marcar(true);
+    caja.append(
+      el("div", { class: "fila", style: "justify-content:space-between; margin-bottom:6px" },
+        el("b", { style: "color:var(--oro)" }, c.texto ? `«${c.texto}»` : "Sin texto (nombre del club)"), el("span", { class: "etiqueta nueva" }, "Nuevo")),
+      el("div", { class: "fila chico", style: "margin-bottom:8px" }, muestra(c.letra, "letras"), muestra(c.fondo, "fondo"),
+        el("span", { class: "apagado" }, antes ? `ahora: ${antes.texto ? "«" + antes.texto + "»" : "nombre del club"}` : "ahora: el de siempre")),
+      el("div", { class: "cartel-vista" }, led),
+      c.texto ? el("div", { style: "margin-top:8px" }, franja, el("div", { class: "chico apagado" }, "franja que va en la hoja (la máscara del texto)")) : null,
+      el("div", { class: "fila", style: "margin-top:8px; gap:6px; flex-wrap:nowrap" }, si, nob));
+    return el("div", {}, el("h3", { style: "margin-top:14px" }, "Cartel de la barra"), caja);
   }
 
   const celda = (s, cambio) => {
@@ -148,6 +181,8 @@ async function tarjetaEnvio(e) {
       if (!img) throw new Error("No pude abrir las fotos del envío");
       ctx.drawImage(img, 0, 0, lay.tam, lay.tam);
       const rech = lay.espacios.filter(s => s.hoja === h && no.has(s.id));
+      const franjaVuelve = cartelNo && lay.cartel && lay.cartel.hoja === h;
+      if (franjaVuelve) rech.push({ ...lay.cartel, id: "cartel" });
       if (rech.length) {
         let base = null;
         if (urlAhora) {
@@ -156,7 +191,11 @@ async function tarjetaEnvio(e) {
           if (!base) throw new Error("No pude cargar las fotos publicadas para devolver los cuadros rechazados. Intenta otra vez.");
         }
         await document.fonts.ready;
-        for (const s of rech) base ? ctx.drawImage(base, s.x, s.y, s.w, s.h, s.x, s.y, s.w, s.h) : Comun.relleno(ctx, s);
+        for (const s of rech) {
+          if (base) ctx.drawImage(base, s.x, s.y, s.w, s.h, s.x, s.y, s.w, s.h);
+          else if (s.id === "cartel") { ctx.fillStyle = "#000"; ctx.fillRect(s.x, s.y, s.w, s.h); }   // sin publicar aún: franja vacía
+          else Comun.relleno(ctx, s);
+        }
       }
       hojas.push(await Comun.jpeg(c));
     }
@@ -166,18 +205,20 @@ async function tarjetaEnvio(e) {
   const bloquear = v => { publicar.disabled = rechazarTodo.disabled = v; };
 
   publicar.onclick = async () => {
-    if (no.size === cambiados.length) return rechazarTodo.onclick(true);
+    if (nNo() === total) return rechazarTodo.onclick(true);
     bloquear(true); publicar.textContent = "Publicando...";
     try {
-      if (no.size === 0) await api("POST", `envio/${e.id}/aprobar`);
+      if (nNo() === 0) await api("POST", `envio/${e.id}/aprobar`);
       else {
         const f = new FormData();
         (await hojasSinRechazados()).forEach((b, h) => f.append("hoja" + h, b, `hoja${h}.jpg`));
         f.append("rechazados", JSON.stringify([...no]));
+        if (cartelNo) f.append("cartelRechazado", "1");
         f.append("nota", motivo.value.trim());
         await apiForm(`envio/${e.id}/aprobar`, f);
       }
-      aviso(`Perfil ${e.perfil} publicado${no.size ? ` sin ${no.size === 1 ? "el cuadro" : "los cuadros"} ${[...no].join(", ")}` : ""}. Sale en las instancias nuevas en unos minutos.`);
+      const sin = [no.size ? `${no.size === 1 ? "el cuadro" : "los cuadros"} ${[...no].join(", ")}` : "", cartelNo ? "el cartel" : ""].filter(Boolean).join(" ni ");
+      aviso(`Perfil ${e.perfil} publicado${sin ? " sin " + sin : ""}. Sale en las instancias nuevas en unos minutos.`);
       await cargar();
     } catch (x) { aviso(x.message, "mal"); bloquear(false); actualizar(); }
   };
@@ -197,10 +238,13 @@ async function tarjetaEnvio(e) {
     el("div", { class: "fila", style: "justify-content:space-between" },
       el("div", {},
         el("h2", { style: "margin:0" }, `Perfil ${e.perfil} · ${e.nombre}`),
-        el("div", { class: "apagado chico" }, `Mandado el ${Comun.fecha(e.creado)} · cambió ${cambiados.length === 1 ? "el cuadro" : "los cuadros"} ${e.espacios.join(", ")}` + (per && per.publicado ? "" : " · primera vez (los que no mandó salen con el logo)"))),
+        el("div", { class: "apagado chico" }, `Mandado el ${Comun.fecha(e.creado)} · cambió ` +
+          [cambiados.length ? `${cambiados.length === 1 ? "el cuadro" : "los cuadros"} ${e.espacios.join(", ")}` : "", e.cartel ? "el cartel de la barra" : ""].filter(Boolean).join(" y ") +
+          (per && per.publicado ? "" : " · primera vez (los que no mandó salen con el logo)"))),
       el("div", { class: "fila" }, rechazarTodo, publicar)),
-    el("h3", { style: "margin-top:14px" }, "Lo que cambia"),
-    el("p", { class: "chico apagado", style: "margin:0 0 8px" }, "Todas empiezan aprobadas. Toca «Rechazar» en las que no pueden estar."),
+    el("p", { class: "chico apagado", style: "margin:10px 0 0" }, "Todo empieza aprobado. Toca «Rechazar» en lo que no puede estar."),
+    await bloqueCartel(),
+    cambiados.length ? el("h3", { style: "margin-top:14px" }, "Fotos que cambian") : null,
     el("div", { class: "comparar" }, cambiados.map(s => celda(s, true))),
     resumenTxt, motivo,
     iguales.length ? el("details", { style: "margin-top:12px" },
@@ -297,7 +341,8 @@ function pintarHistorial() {
   t.append(el("tr", {}, ["Envío", "Perfil", "Cuadros", "Mandado", "Estado", "Nota"].map(h => el("th", {}, h))));
   for (const e of R.envios)
     t.append(el("tr", {},
-      el("td", {}, "#" + e.id), el("td", {}, `${e.perfil} · ${e.nombre}`), el("td", {}, e.espacios.join(", ")),
+      el("td", {}, "#" + e.id), el("td", {}, `${e.perfil} · ${e.nombre}`),
+      el("td", {}, [e.espacios.join(", "), e.cartel ? "cartel" + (e.cartel_no ? " (no)" : "") : ""].filter(Boolean).join(" + ")),
       el("td", { class: "chico" }, Comun.fecha(e.creado)), el("td", {}, el("span", { class: "etiqueta" + (e.estado === "pendiente" ? " nueva" : "") }, e.estado + (e.rechazados && e.rechazados.length ? ` (sin ${e.rechazados.join(", ")})` : ""))),
       el("td", { class: "chico apagado" }, e.nota || "")));
 }

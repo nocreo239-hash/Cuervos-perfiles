@@ -112,8 +112,33 @@ async function prepararDB(env) {
   try { await env.DB.prepare("ALTER TABLE envios ADD COLUMN rechazados TEXT").run(); } catch (e) { /* ya existe */ }
   // cuadros del perfil que tienen una foto aprobada (los demás muestran el logo)
   try { await env.DB.prepare("ALTER TABLE perfiles ADD COLUMN aprobados TEXT").run(); } catch (e) { /* ya existe */ }
+  // cartel de la barra: el que se pidió en un envío, si el dueño no lo aprobó, y el publicado del perfil
+  try { await env.DB.prepare("ALTER TABLE envios ADD COLUMN cartel TEXT").run(); } catch (e) { /* ya existe */ }
+  try { await env.DB.prepare("ALTER TABLE envios ADD COLUMN cartel_no INTEGER").run(); } catch (e) { /* ya existe */ }
+  try { await env.DB.prepare("ALTER TABLE perfiles ADD COLUMN cartel TEXT").run(); } catch (e) { /* ya existe */ }
   _lista = true;
 }
+
+// ------------------------------------------------------------ cartel de la barra
+// El texto va dibujado en la franja 'cartel' de la hoja 1 (lo pinta el navegador);
+// aquí se guarda el texto (para mostrarlo) y los dos colores, que salen en lista.txt.
+
+const CARTEL_MAX = 28;
+const hex6 = v => { const s = String(v || "").replace(/^#/, "").toLowerCase(); return /^[0-9a-f]{6}$/.test(s) ? s : null; };
+
+/** {texto, letra, fondo} limpio, o null si no viene. Falla si viene mal. */
+function leerCartel(v) {
+  if (v == null || v === "") return null;
+  let o; try { o = typeof v === "string" ? JSON.parse(v) : v; } catch (e) { fallo("El cartel no es válido"); }
+  if (!o || typeof o !== "object") fallo("El cartel no es válido");
+  const texto = String(o.texto || "").replace(/\s+/g, " ").trim().toUpperCase();
+  if (texto.length > CARTEL_MAX) fallo(`El texto del cartel es muy largo (máximo ${CARTEL_MAX} letras)`);
+  const letra = hex6(o.letra), fondo = hex6(o.fondo);
+  if (!letra || !fondo) fallo("Los colores del cartel no son válidos");
+  return { texto, letra, fondo };
+}
+
+const cartelDe = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
 
 // ------------------------------------------------------------ rutas
 
@@ -205,12 +230,13 @@ async function aprobadosDe(env, per) {
 async function datosCliente(env, per) {
   if (!per.activo) fallo("Este perfil está desactivado. Habla con el dueño del mapa.", 403);
   if (per.vence && per.vence < hoy()) fallo("Este perfil venció el " + per.vence + ".", 403);
-  const ult = await env.DB.prepare("SELECT id, estado, espacios, rechazados, creado, revisado, nota FROM envios WHERE perfil = ? ORDER BY id DESC LIMIT 1").bind(per.id).first();
+  const ult = await env.DB.prepare("SELECT id, estado, espacios, rechazados, creado, revisado, nota, cartel, cartel_no FROM envios WHERE perfil = ? ORDER BY id DESC LIMIT 1").bind(per.id).first();
   return json({
     perfil: per.id, mundo: per.mundo, vence: per.vence, publicado: per.publicado,
     aprobados: await aprobadosDe(env, per),
+    cartel: cartelDe(per.cartel),
     hojas: (env.PAGES_BASE || "") + `${per.mundo}/p/${String(per.id).padStart(4, "0")}_`,
-    ultimo: ult ? { ...ult, espacios: JSON.parse(ult.espacios), rechazados: JSON.parse(ult.rechazados || "[]") } : null,
+    ultimo: ult ? { ...ult, espacios: JSON.parse(ult.espacios), rechazados: JSON.parse(ult.rechazados || "[]"), cartel: cartelDe(ult.cartel), cartel_no: !!ult.cartel_no } : null,
   });
 }
 
@@ -219,7 +245,13 @@ async function enviar(req, env) {
   const cfg = MUNDOS[per.mundo];
   const form = await req.formData();
   const espacios = JSON.parse(form.get("espacios") || "[]").map(Number).filter(n => n > 0 && n < 100);
-  if (!espacios.length) fallo("No elegiste ninguna foto");
+  let cartel = leerCartel(form.get("cartel"));
+  if (!cartel) {
+    // si no lo cambió, se queda el del envío que reemplaza (su franja ya viene en la hoja)
+    const prev = await env.DB.prepare("SELECT cartel FROM envios WHERE perfil = ? AND estado = 'pendiente' ORDER BY id DESC LIMIT 1").bind(per.id).first();
+    cartel = prev ? cartelDe(prev.cartel) : null;
+  }
+  if (!espacios.length && !cartel) fallo("No elegiste ninguna foto ni cambiaste el cartel");
   const hojas = [];
   for (let h = 0; h < cfg.hojas; h++) {
     const f = form.get("hoja" + h);
@@ -236,7 +268,8 @@ async function enviar(req, env) {
     await env.DB.prepare("UPDATE envios SET estado = 'reemplazado', revisado = ? WHERE id = ?").bind(ahora(), v.id).run();
     for (let h = 0; h < cfg.hojas; h++) await env.ENVIOS.delete(`envios/${v.id}_${h}.jpg`);
   }
-  const r = await env.DB.prepare("INSERT INTO envios (perfil, estado, espacios, creado) VALUES (?, 'pendiente', ?, ?)").bind(per.id, JSON.stringify(espacios), ahora()).run();
+  const r = await env.DB.prepare("INSERT INTO envios (perfil, estado, espacios, creado, cartel) VALUES (?, 'pendiente', ?, ?, ?)")
+    .bind(per.id, JSON.stringify(espacios), ahora(), cartel ? JSON.stringify(cartel) : null).run();
   const id = r.meta.last_row_id;
   for (let h = 0; h < cfg.hojas; h++)
     await env.ENVIOS.put(`envios/${id}_${h}.jpg`, hojas[h], { httpMetadata: { contentType: "image/jpeg" } });
@@ -268,7 +301,7 @@ async function resumen(env) {
       FROM perfiles p ORDER BY p.id`).all()).results;
   const envios = (await env.DB.prepare(`SELECT e.*, p.nombre, p.mundo FROM envios e JOIN perfiles p ON p.id = e.perfil
       WHERE e.estado = 'pendiente' OR e.id IN (SELECT id FROM envios ORDER BY id DESC LIMIT 15) ORDER BY e.id DESC`).all()).results
-    .map(e => ({ ...e, espacios: JSON.parse(e.espacios), rechazados: JSON.parse(e.rechazados || "[]") }));
+    .map(e => ({ ...e, espacios: JSON.parse(e.espacios), rechazados: JSON.parse(e.rechazados || "[]"), cartel: cartelDe(e.cartel), cartel_no: !!e.cartel_no }));
   return json({ perfiles, envios, hoy: hoy(), pagesBase: env.PAGES_BASE || "", maximo: PERFILES_MAX });
 }
 
@@ -341,13 +374,14 @@ async function aprobar(req, env, id) {
   const e = await env.DB.prepare("SELECT e.*, p.mundo FROM envios e JOIN perfiles p ON p.id = e.perfil WHERE e.id = ?").bind(id).first();
   if (!e) fallo("No existe ese envío", 404);
   if (e.estado !== "pendiente") fallo("Ese envío ya está " + e.estado);
-  const cfg = MUNDOS[e.mundo], espacios = JSON.parse(e.espacios);
-  let hojas = [], rechazados = [], nota = null;
+  const cfg = MUNDOS[e.mundo], espacios = JSON.parse(e.espacios), cartel = cartelDe(e.cartel);
+  let hojas = [], rechazados = [], nota = null, cartelNo = false;
   if ((req.headers.get("content-type") || "").includes("multipart/form-data")) {
     const form = await req.formData();
     rechazados = JSON.parse(form.get("rechazados") || "[]").map(Number).filter(n => espacios.includes(n));
+    cartelNo = !!cartel && form.get("cartelRechazado") === "1";
     nota = form.get("nota") ? String(form.get("nota")).slice(0, 300) : null;
-    if (rechazados.length >= espacios.length) fallo("Rechazaste todos los cuadros: usa «Rechazar todo»");
+    if (rechazados.length + (cartelNo ? 1 : 0) >= espacios.length + (cartel ? 1 : 0)) fallo("Rechazaste todo: usa «Rechazar todo»");
     for (let h = 0; h < cfg.hojas; h++) {
       const f = form.get("hoja" + h);
       if (!f || typeof f === "string") fallo("Falta la hoja " + h);
@@ -365,17 +399,19 @@ async function aprobar(req, env, id) {
   }
   const archivos = hojas.map((buf, h) => ({ ruta: `${e.mundo}/p/${String(e.perfil).padStart(4, "0")}_${h}.jpg`, base64: b64(buf) }));
   // las hojas y la lista van en el mismo commit
-  const antes = (await env.DB.prepare("SELECT publicado FROM perfiles WHERE id = ?").bind(e.perfil).first()).publicado;
-  await env.DB.prepare("UPDATE perfiles SET publicado = ? WHERE id = ?").bind(ahora(), e.perfil).run();
+  const antes = await env.DB.prepare("SELECT publicado, cartel FROM perfiles WHERE id = ?").bind(e.perfil).first();
+  const cartelNuevo = cartel && !cartelNo ? JSON.stringify(cartel) : antes.cartel;
+  await env.DB.prepare("UPDATE perfiles SET publicado = ?, cartel = ? WHERE id = ?").bind(ahora(), cartelNuevo, e.perfil).run();
   archivos.push({ ruta: `${e.mundo}/lista.txt`, texto: await textoLista(env, e.mundo) });
   try {
-    await commit(env, archivos, `Fotos aprobadas del perfil ${e.perfil}`);
+    await commit(env, archivos, espacios.length ? `Fotos aprobadas del perfil ${e.perfil}` : `Cartel aprobado del perfil ${e.perfil}`);
   } catch (x) {
-    await env.DB.prepare("UPDATE perfiles SET publicado = ? WHERE id = ?").bind(antes, e.perfil).run();
+    await env.DB.prepare("UPDATE perfiles SET publicado = ?, cartel = ? WHERE id = ?").bind(antes.publicado, antes.cartel, e.perfil).run();
     throw x;
   }
-  await env.DB.prepare("UPDATE envios SET estado = 'aprobado', revisado = ?, rechazados = ?, nota = ? WHERE id = ?")
-    .bind(ahora(), rechazados.length ? JSON.stringify(rechazados) : null, rechazados.length ? nota : null, id).run();
+  const algoNo = rechazados.length || cartelNo;
+  await env.DB.prepare("UPDATE envios SET estado = 'aprobado', revisado = ?, rechazados = ?, nota = ?, cartel_no = ? WHERE id = ?")
+    .bind(ahora(), rechazados.length ? JSON.stringify(rechazados) : null, algoNo ? nota : null, cartelNo ? 1 : null, id).run();
   // copia propia de lo publicado: GitHub Pages tarda unos minutos en servir lo nuevo, y lo que se
   // arme después (otro envío, otro rechazo) tiene que partir de esto y no de una versión vieja
   for (let h = 0; h < cfg.hojas; h++)
@@ -385,7 +421,7 @@ async function aprobar(req, env, id) {
   for (const n of espacios) if (!rechazados.includes(n)) ya.add(n);
   await env.DB.prepare("UPDATE perfiles SET aprobados = ? WHERE id = ?").bind(JSON.stringify([...ya].sort((a, b) => a - b)), e.perfil).run();
   for (let h = 0; h < cfg.hojas; h++) await env.ENVIOS.delete(`envios/${id}_${h}.jpg`);
-  return json({ ok: true, rechazados });
+  return json({ ok: true, rechazados, cartelRechazado: cartelNo });
 }
 
 async function rechazar(req, env, id) {
@@ -401,10 +437,16 @@ async function rechazar(req, env, id) {
 // ------------------------------------------------------------ publicación (GitHub)
 
 async function textoLista(env, mundo) {
-  const filas = (await env.DB.prepare(`SELECT id, cifrado FROM perfiles WHERE mundo = ? AND activo = 1 AND publicado IS NOT NULL
+  const filas = (await env.DB.prepare(`SELECT id, cifrado, cartel FROM perfiles WHERE mundo = ? AND activo = 1 AND publicado IS NOT NULL
       AND (vence IS NULL OR vence >= ?) ORDER BY id`).bind(mundo, hoy()).all()).results;
-  return "# cifrado numero  (FNV-1a 64 de 'sal:codigo'; los códigos no se guardan aquí)\n" +
-    filas.map(f => `${f.cifrado} ${f.id}`).join("\n") + "\n";
+  // Con cartel, la línea sigue con: color de la letra, color del fondo y 1 si su texto va en la hoja 1
+  // (0: el logo de siempre con esos colores). Los mundos viejos solo leen los dos primeros campos.
+  const linea = f => {
+    const c = cartelDe(f.cartel);
+    return `${f.cifrado} ${f.id}` + (c ? ` ${c.letra} ${c.fondo} ${c.texto ? 1 : 0}` : "");
+  };
+  return "# cifrado numero [letra fondo texto]  (FNV-1a 64 de 'sal:codigo'; los códigos no se guardan aquí)\n" +
+    filas.map(linea).join("\n") + "\n";
 }
 
 /** Rehace la lista si cambió. Devuelve true si hizo un commit. */

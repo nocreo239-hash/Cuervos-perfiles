@@ -149,3 +149,12 @@ th { color: var(--apagado); font-weight: 500; font-size: 12px; text-transform: u
   .plano .punto { width: 20px; height: 20px; font-size: 10px; }
   .espacio .vista { height: 200px; }
 }
+
+/* cartel de la barra */
+.cartel-vista { background: #050305; border: 1px solid var(--linea); border-radius: 6px; padding: 8px; overflow: hidden; }
+.cartel-vista canvas { display: block; width: 100%; height: auto; }
+.cartel-campos { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-top: 12px; }
+.cartel-campos label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.cartel-campos label.crece { flex: 1 1 260px; }
+.cartel-campos input[type=color] { width: 64px; height: 40px; padding: 2px; background: #120d12; border: 1px solid var(--linea); border-radius: 6px; cursor: pointer; }
+.cartel-hoja { display: block; width: 100%; max-width: 640px; height: auto; border-radius: 4px; }

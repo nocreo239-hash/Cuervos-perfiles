@@ -8,6 +8,18 @@ Un Worker de Cloudflare que sirve:
 Al aprobar, el Worker publica en este mismo repo (GitHub Pages) las hojas `casa/p/NNNN_0.jpg`, `NNNN_1.jpg`
 y rehace `casa/lista.txt`. El mundo las lee en la siguiente instancia.
 
+## Cartel de la barra
+
+Cada perfil puede tener su propio cartel en la pantalla LED de la barra: texto (hasta 28 letras) y dos colores
+(letras y fondo). Se manda y se aprueba junto con las fotos (o solo).
+
+- El **texto** lo dibuja el navegador en la franja `cartel` de `layout.json` (hoja 1, abajo: 2048×176), blanco
+  sobre negro. El mundo usa esa franja como máscara; no baja ninguna imagen más.
+- Los **colores** van en `lista.txt`, detrás del número: `cifrado numero letra fondo texto`
+  (hex sin `#`; `texto` = 1 si la franja trae texto, 0 para el nombre del club con esos colores).
+  Los mundos de antes solo leen los dos primeros campos, así que no les afecta.
+- `public/casa/logo_pantalla.png` es el letrero de siempre (para la vista previa); es copia del del mundo.
+
 ## Qué guarda cada cosa
 
 | Dónde | Qué |

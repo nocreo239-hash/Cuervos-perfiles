@@ -9,7 +9,9 @@ No se guardan aquí códigos de perfil, nombres de clientes ni datos de instanci
 
 ```
 casa/                 mundo "la casa (BETA)"
-  layout.json         espacios del mapa: id, proporción, hoja y rectángulo dentro de la hoja
+  layout.json         espacios del mapa: id, proporción, hoja y rectángulo dentro de la hoja;
+                      'cartel': franja de la hoja 1 con el texto del cartel de la barra
+  lista.txt           cifrado numero [letra fondo texto]: perfiles activos y colores de su cartel
   p/NNNN_H.jpg        hoja H (0 o 1) del perfil NNNN, 2048x2048
 ```
 

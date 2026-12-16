@@ -59,6 +59,7 @@ async function entrar(c, silencioso) {
     $("barra").classList.remove("oculto");
     await cargarPendientes();
     pintarEstado(); pintarPlano(); pintarEspacios(); actualizarCuenta();
+    await prepararCartel();
   } catch (e) { mostrarError("No hay conexión con el servidor. Intenta otra vez."); }
 }
 
@@ -66,7 +67,6 @@ async function refrescar() {
   const r = await fetch("/api/estado", { headers: { "x-codigo": codigo } });
   if (r.ok) { info = await r.json(); await cargarPendientes(); pintarEstado(); pintarPlano(); pintarEspacios(); }
 }
-
 /** Si hay un envío esperando revisión, baja sus hojas para mostrar qué foto quedó en cada cuadro. */
 async function cargarPendientes() {
   // lo aprobado: copia del servidor; si no hay (perfiles viejos), se usa GitHub Pages
@@ -104,13 +104,20 @@ function pintarEstado() {
   const u = info.ultimo, caja = $("estado");
   caja.innerHTML = "";
   const partes = [];
+  const queMando = u => [u.espacios.length ? `${u.espacios.length === 1 ? "cuadro" : "cuadros"} ${u.espacios.join(", ")}` : "", u.cartel ? "el cartel de la barra" : ""].filter(Boolean).join(" y ");
   if (u && u.estado === "pendiente")
     partes.push(el("div", { class: "aviso espera" },
-      `Tus fotos del ${Comun.fecha(u.creado)} están esperando revisión: ${u.espacios.length === 1 ? "cuadro" : "cuadros"} ${u.espacios.join(", ")}. `,
-      el("span", { class: "chico apagado" }, "Si cambias otros cuadros, se suman a este envío.")));
+      `Lo que mandaste el ${Comun.fecha(u.creado)} está esperando revisión: ${queMando(u)}. `,
+      el("span", { class: "chico apagado" }, "Si cambias otras cosas, se suman a este envío.")));
+  else if (u && u.estado === "aprobado" && !u.espacios.length)
+    partes.push(el("div", { class: "aviso " + (u.cartel_no ? "mal" : "bien") }, u.cartel_no
+      ? el("span", {}, "Tu cartel de la barra no se aprobó.", u.nota ? el("div", {}, el("b", {}, "Motivo: "), u.nota) : null)
+      : `Tu cartel de la barra se aprobó el ${Comun.fecha(u.revisado)}. Ya sale en las instancias nuevas que abras con tu código.`));
   else if (u && u.estado === "aprobado") {
     const no = u.rechazados || [], si = u.espacios.filter(n => !no.includes(n));
-    partes.push(el("div", { class: "aviso bien" }, no.length
+    if (u.cartel) partes.push(el("div", { class: "aviso " + (u.cartel_no ? "mal" : "bien") },
+      u.cartel_no ? "Tu cartel de la barra no se aprobó: se queda el de antes." : "Tu cartel de la barra se aprobó."));
+    if (si.length) partes.push(el("div", { class: "aviso bien" }, no.length
       ? `Se aprobaron ${si.length === 1 ? "el cuadro" : "los cuadros"} ${si.join(", ")} el ${Comun.fecha(u.revisado)}. Ya salen en las instancias nuevas que abras con tu código.`
       : `Tus fotos se aprobaron el ${Comun.fecha(u.revisado)}. Ya salen en las instancias nuevas que abras con tu código.`));
     if (no.length) partes.push(el("div", { class: "aviso mal" },
@@ -262,10 +269,78 @@ function verGrande(src) {
 }
 
 function actualizarCuenta() {
-  const n = Object.keys(elegidas).length;
-  $("cuenta").textContent = n === 1 ? "1 foto" : n + " fotos";
-  $("cuentaNota").textContent = n ? "listas para enviar" : "elige al menos una";
-  $("enviar").disabled = n === 0;
+  const n = Object.keys(elegidas).length, cartel = cartelCambiado();
+  $("cuenta").textContent = (n === 1 ? "1 foto" : n + " fotos") + (cartel ? " y el cartel" : "");
+  $("cuentaNota").textContent = n || cartel ? "listo para enviar" : "elige una foto o cambia el cartel";
+  $("enviar").disabled = n === 0 && !cartel;
+}
+
+// ------------------------------------------------------------ cartel de la barra
+
+let cartelBase = null;   // lo que ya hay: el que espera revisión, el publicado o el de siempre
+let logoClub = null;     // el letrero de siempre (para la vista previa sin texto)
+
+/** Lo que hay en los campos. */
+function cartelActual() {
+  return { texto: Comun.textoCartel($("cartelTexto").value), letra: $("cartelLetra").value.slice(1), fondo: $("cartelFondo").value.slice(1) };
+}
+
+/** Cambió algo respecto a lo que ya hay. */
+function cartelCambiado() {
+  if (!cartelBase) return false;
+  const a = cartelActual();
+  return a.texto !== cartelBase.texto || a.letra !== cartelBase.letra || a.fondo !== cartelBase.fondo;
+}
+
+function cartelEnRevision() {
+  const u = info.ultimo;
+  return u && u.estado === "pendiente" && u.cartel ? u.cartel : null;
+}
+
+/** Pone en los campos lo que ya hay (al entrar, al refrescar y con «Deshacer»). */
+function cargarCartel() {
+  const pend = cartelEnRevision();
+  cartelBase = pend || info.cartel || { texto: "", letra: Comun.CARTEL_LETRA.slice(1), fondo: Comun.CARTEL_FONDO.slice(1) };
+  $("cartelTexto").value = cartelBase.texto;
+  $("cartelLetra").value = "#" + cartelBase.letra;
+  $("cartelFondo").value = "#" + cartelBase.fondo;
+  pintarCartel();
+}
+
+/** La franja tal como irá en la hoja (solo la franja), o el logo de siempre si no hay texto. */
+function mascaraCartel(texto) {
+  if (!texto) return logoClub;
+  const c = document.createElement("canvas"); c.width = lay.cartel.w; c.height = lay.cartel.h;
+  Comun.cartel(c.getContext("2d"), { x: 0, y: 0, w: c.width, h: c.height }, texto);
+  return c;
+}
+
+function pintarCartel() {
+  if (!cartelBase) return;
+  const a = cartelActual(), cambio = cartelCambiado(), pend = cartelEnRevision();
+  Comun.vistaLed($("cartelVista"), mascaraCartel(a.texto), "#" + a.letra, "#" + a.fondo);
+  $("cartelCuenta").textContent = `${a.texto.length}/${Comun.CARTEL_MAX}`;
+  $("cartelDeshacer").classList.toggle("oculto", !cambio);
+  const et = $("cartelEtiqueta"); et.innerHTML = "";
+  et.append(cambio ? el("span", { class: "etiqueta nueva" }, "Nuevo")
+    : pend ? el("span", { class: "etiqueta espera" }, "Esperando revisión")
+    : info.cartel ? el("span", { class: "etiqueta si" }, "Aprobado · en el mapa")
+    : el("span", { class: "etiqueta" }, "El de siempre"));
+  const u = info.ultimo;
+  $("cartelNota").textContent = cambio
+    ? (info.cartel || pend ? "Si lo aprueban, reemplaza al que tienes ahora; si no, se queda el de ahora." : "Se manda junto con tus fotos (o solo, si no cambias ninguna).")
+    : u && u.estado === "aprobado" && u.cartel_no ? "El último cartel que mandaste no se aprobó." + (u.nota ? " Motivo: " + u.nota : "")
+    : !a.texto ? "Sin texto sale el nombre del club con tus colores." : "";
+  actualizarCuenta();
+}
+
+for (const id of ["cartelTexto", "cartelLetra", "cartelFondo"]) $(id).addEventListener("input", pintarCartel);
+$("cartelDeshacer").addEventListener("click", cargarCartel);
+
+async function prepararCartel() {
+  if (!logoClub) logoClub = await Comun.imagen(`/${info.mundo}/logo_pantalla.png`);
+  try { await document.fonts.load("700 80px Cinzel"); } catch (e) { /* sale con Georgia */ }
+  cargarCartel();
 }
 
 // ------------------------------------------------------------ elegir y recortar
@@ -355,7 +430,7 @@ lienzo.addEventListener("pointermove", ev => {
 
 // ------------------------------------------------------------ armar las hojas y enviar
 
-async function armarHoja(h) {
+async function armarHoja(h, cartel) {
   const c = document.createElement("canvas"); c.width = c.height = lay.tam;
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, lay.tam, lay.tam);
@@ -379,26 +454,31 @@ async function armarHoja(h) {
     dibujar(t.getContext("2d"), e.w, e.h, s);
     ctx.drawImage(t, e.x, e.y);
   }
+  // el cartel: si no cambió, su franja se queda como venía en la base
+  if (cartel && lay.cartel && lay.cartel.hoja === h) Comun.cartel(ctx, lay.cartel, cartel.texto);
   return Comun.jpeg(c);
 }
 
 $("enviar").addEventListener("click", async () => {
   const ids = Object.keys(elegidas).map(Number).sort((a, b) => a - b);
-  if (!ids.length) return;
+  const cartel = cartelCambiado() ? cartelActual() : null;
+  if (!ids.length && !cartel) return;
   const b = $("enviar"); b.disabled = true; b.textContent = "Preparando...";
   try {
     // lo último del servidor (quizá ya aprobaron o rechazaron algo mientras la página estaba abierta)
     await refrescar();
     await document.fonts.ready;
+    try { await document.fonts.load("700 80px Cinzel"); } catch (e) { /* sale con Georgia */ }
     const f = new FormData();
     f.append("espacios", JSON.stringify([...new Set([...ids, ...enRevision])].sort((a, b) => a - b)));
-    for (let h = 0; h < lay.hojas; h++) f.append("hoja" + h, await armarHoja(h), `hoja${h}.jpg`);
+    if (cartel) f.append("cartel", JSON.stringify(cartel));
+    for (let h = 0; h < lay.hojas; h++) f.append("hoja" + h, await armarHoja(h, cartel), `hoja${h}.jpg`);
     b.textContent = "Enviando...";
     const r = await fetch("/api/envio", { method: "POST", headers: { "x-codigo": codigo }, body: f });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "No se pudo enviar");
     for (const k of ids) delete elegidas[k];
-    await refrescar(); pintarPlano(); actualizarCuenta();
+    await refrescar(); pintarPlano(); cargarCartel(); actualizarCuenta();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } catch (e) {
     avisar(e.message);
