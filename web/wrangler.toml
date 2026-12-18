@@ -26,4 +26,15 @@ bucket_name = "cuervos-perfiles-envios"
 [triggers]
 crons = ["17 9 * * *"]
 
+# Workers Logs: registra cada petición (también los logins fallidos) para ver de dónde vienen.
+# Debe coincidir con el panel de Cloudflare; si se quita, el próximo deploy los apaga.
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+
 # Secretos (se ponen en Cloudflare, nunca aquí): ADMIN_CLAVE, GITHUB_TOKEN
