@@ -15,6 +15,8 @@
 const PERFILES_MAX = 200;                     // direcciones que el mundo trae guardadas
 const MUNDOS = { casa: { sal: "cuervos-casa", hojas: 2 } };
 const MAX_HOJA_BYTES = 6 * 1024 * 1024;
+const REGISTRO_DIAS = 90;                     // días que se guarda el registro de intentos fallidos
+const INTENTOS_MAX = 20;                      // fallos por IP cada 15 minutos antes de bloquear
 
 export default {
   async fetch(req, env, ctx) {
@@ -33,6 +35,8 @@ export default {
   // Una vez al día: saca de la lista los perfiles vencidos.
   async scheduled(evento, env, ctx) {
     await prepararDB(env);
+    const corte = new Date(Date.now() - REGISTRO_DIAS * 86400e3).toISOString();
+    await env.DB.prepare("DELETE FROM registro WHERE momento < ?").bind(corte).run();
     ctx.waitUntil(publicarLista(env, "casa", "Lista diaria (vencimientos)"));
   },
 };
@@ -116,6 +120,10 @@ async function prepararDB(env) {
   try { await env.DB.prepare("ALTER TABLE envios ADD COLUMN cartel TEXT").run(); } catch (e) { /* ya existe */ }
   try { await env.DB.prepare("ALTER TABLE envios ADD COLUMN cartel_no INTEGER").run(); } catch (e) { /* ya existe */ }
   try { await env.DB.prepare("ALTER TABLE perfiles ADD COLUMN cartel TEXT").run(); } catch (e) { /* ya existe */ }
+  // registro permanente de intentos fallidos (se descarga en .txt desde el panel; se borra a los 90 días)
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS registro (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, momento TEXT NOT NULL, resultado TEXT NOT NULL, ruta TEXT,
+    ip TEXT, pais TEXT, region TEXT, ciudad TEXT, asn INTEGER, proveedor TEXT, colo TEXT, agente TEXT, detalle TEXT)`).run();
   _lista = true;
 }
 
@@ -156,8 +164,14 @@ async function api(req, env, url) {
   if (p.startsWith("/api/admin/")) {
     const clave = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
     if (!env.ADMIN_CLAVE) fallo("Falta el secreto ADMIN_CLAVE en Cloudflare", 500);
-    if (!iguales(clave, String(env.ADMIN_CLAVE).trim())) { await esperar(800); fallo("Clave incorrecta", 401); }
+    if (!iguales(clave, String(env.ADMIN_CLAVE).trim())) {
+      await frenar(req, env);
+      await contarIntento(req, env);
+      await anotar(env, req, "clave_admin_fallida");
+      await esperar(800); fallo("Clave incorrecta", 401);
+    }
     const r = p.slice("/api/admin/".length).split("/");
+    if (r[0] === "registro" && m === "GET") return registroTxt(env, url);
     if (r[0] === "resumen" && m === "GET") return resumen(env);
     if (r[0] === "perfil" && r.length === 1 && m === "POST") return crearPerfil(req, env);
     if (r[0] === "perfil" && r[2] === "codigo" && m === "POST") return nuevoCodigo(env, +r[1]);
@@ -175,13 +189,35 @@ const esperar = ms => new Promise(r => setTimeout(r, ms));
 
 // ------------------------------------------------------------ clientes
 
-async function limitar(req, env) {
-  const ip = req.headers.get("cf-connecting-ip") || "?";
+const ipDe = req => req.headers.get("cf-connecting-ip") || "?";
+
+/** Guarda un intento fallido en el registro permanente, con de dónde vino. Nunca hace fallar la petición. */
+async function anotar(env, req, resultado, detalle) {
+  try {
+    const cf = req.cf || {};
+    await env.DB.prepare(`INSERT INTO registro (momento, resultado, ruta, ip, pais, region, ciudad, asn, proveedor, colo, agente, detalle)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+      ahora(), resultado, req.method + " " + new URL(req.url).pathname, ipDe(req),
+      cf.country || null, cf.region || null, cf.city || null, cf.asn || null, cf.asOrganization || null, cf.colo || null,
+      (req.headers.get("user-agent") || "").slice(0, 200), detalle ? String(detalle).slice(0, 200) : null).run();
+  } catch (e) { console.error("registro", e); }
+}
+
+/** Corta a una IP que ya falló demasiadas veces en los últimos 15 minutos. */
+async function frenar(req, env) {
   const t = Date.now();
   await env.DB.prepare("DELETE FROM intentos WHERE momento < ?").bind(t - 15 * 60 * 1000).run();
-  const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM intentos WHERE ip = ?").bind(ip).first()).n;
-  if (n >= 20) fallo("Demasiados intentos. Espera unos minutos.", 429);
-  await env.DB.prepare("INSERT INTO intentos (ip, momento) VALUES (?, ?)").bind(ip, t).run();
+  const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM intentos WHERE ip = ?").bind(ipDe(req)).first()).n;
+  if (n >= INTENTOS_MAX) { await anotar(env, req, "bloqueado"); fallo("Demasiados intentos. Espera unos minutos.", 429); }
+}
+
+async function contarIntento(req, env) {
+  await env.DB.prepare("INSERT INTO intentos (ip, momento) VALUES (?, ?)").bind(ipDe(req), Date.now()).run();
+}
+
+async function limitar(req, env) {
+  await frenar(req, env);
+  await contarIntento(req, env);
 }
 
 async function perfilPorCodigo(env, codigo) {
@@ -196,10 +232,39 @@ async function perfilPorCodigo(env, codigo) {
 
 async function clienteDe(req, env) {
   const per = await perfilPorCodigo(env, req.headers.get("x-codigo"));
-  if (!per) fallo("Código no válido", 401);
+  if (!per) {
+    await frenar(req, env);
+    await contarIntento(req, env);
+    await anotar(env, req, "codigo_fallido");
+    fallo("Código no válido", 401);
+  }
   if (!per.activo) fallo("Este perfil está desactivado. Habla con el dueño del mapa.", 403);
   if (per.vence && per.vence < hoy()) fallo("Este perfil venció el " + per.vence + ". Habla con el dueño del mapa.", 403);
   return per;
+}
+
+/** El registro de intentos fallidos como .txt (lo más nuevo arriba). ?dias=N para limitarlo. */
+async function registroTxt(env, url) {
+  const dias = Math.min(Math.max(parseInt(url.searchParams.get("dias")) || REGISTRO_DIAS, 1), REGISTRO_DIAS);
+  const desde = new Date(Date.now() - dias * 86400e3).toISOString();
+  const filas = (await env.DB.prepare("SELECT * FROM registro WHERE momento >= ? ORDER BY id DESC LIMIT 20000").bind(desde).all()).results;
+  const porIp = {}, porPais = {};
+  for (const f of filas) { porIp[f.ip] = (porIp[f.ip] || 0) + 1; const k = f.pais || "?"; porPais[k] = (porPais[k] || 0) + 1; }
+  const top = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, n]) => `  ${String(n).padStart(6)}  ${k}`).join("\n") || "  (nada)";
+  const lineas = [
+    "Registro de intentos fallidos — Cuervos perfiles",
+    `Generado: ${ahora()} (UTC)   Últimos ${dias} días   Total: ${filas.length}`,
+    "",
+    "IPs con más intentos:", top(porIp), "",
+    "Países con más intentos:", top(porPais), "",
+    "Detalle (hora UTC | resultado | IP | país / región / ciudad | ASN proveedor | ruta | navegador):",
+    ...filas.map(f => [f.momento, f.resultado, f.ip, [f.pais, f.region, f.ciudad].filter(Boolean).join(" / ") || "?",
+      `AS${f.asn || "?"} ${f.proveedor || ""}`.trim(), f.ruta, f.agente || ""].join(" | ")),
+  ];
+  return new Response(lineas.join("\n") + "\n", { headers: {
+    "content-type": "text/plain; charset=utf-8", "cache-control": "no-store",
+    "content-disposition": `attachment; filename="registro-intentos-${hoy()}.txt"`,
+  } });
 }
 
 // Una sola entrada para todos: la clave del panel lleva al panel; un código, a su perfil.
@@ -209,7 +274,7 @@ async function entrar(req, env) {
   const texto = String(codigo || "").trim();
   if (env.ADMIN_CLAVE && iguales(texto, String(env.ADMIN_CLAVE).trim())) return json({ admin: true });
   const per = /^\d{4,8}$/.test(texto) ? await perfilPorCodigo(env, texto) : null;
-  if (!per) { await esperar(600); fallo("Código no válido", 401); }
+  if (!per) { await anotar(env, req, "codigo_fallido"); await esperar(600); fallo("Código no válido", 401); }
   return datosCliente(env, per);
 }
 

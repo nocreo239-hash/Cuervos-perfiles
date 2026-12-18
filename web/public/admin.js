@@ -39,6 +39,17 @@ function aviso(t, tipo = "bien") {
 
 $("salir").addEventListener("click", () => salir());
 $("recargar").addEventListener("click", () => cargar());
+$("bajarRegistro").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/admin/registro", { headers: { authorization: "Bearer " + clave } });
+    if (r.status === 401) return salir();
+    if (!r.ok) throw new Error("Error " + r.status);
+    const nombre = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "registro-intentos.txt";
+    const u = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = u; a.download = nombre; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 5000);
+  } catch (x) { aviso(x.message, "mal"); }
+});
 
 function salir() {
   Comun.guardar("clave", null); clave = null;
